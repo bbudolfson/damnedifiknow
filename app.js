@@ -115,51 +115,126 @@ function snippet(e) {
 }
 
 /* ---------- list cards ---------- */
+/* Plain text helpers for card decks (no markup, no [?] marks). */
+const plain = s => String(s).replace(/\s?\[\?\]/g, "").replace(/\[([^\[\]]+)\]/g, "$1").replace(/\s+/g, " ").trim();
+const clip = (s, n) => s.length > n ? s.slice(0, n).replace(/\s+\S*$/, "") + "…" : s;
+const isFav = e => /★/.test(e.t_sub + " " + e.t_note);
+const storyOf = e => { const n = e.notes.find(x => /^\s*STORY\s*:/i.test(x)); return n ? n.replace(/^\s*STORY\s*:\s*/i, "") : ""; };
+
+/* Kicker: short uppercase mono label above a headline, e.g. CAKES · P. 112 */
+function kicker(e) {
+  const k = [];
+  if (e.type === "recipe") k.push(e.cat);
+  else if (e.type === "journal") k.push(dateLabel(e));
+  else k.push("Page note");
+  if (e.page != null) k.push("p. " + e.page);
+  if (e.source_type === "clipping") k.push("Clipping");
+  return k.map(esc).join(" · ");
+}
+/* Dek: one or two lines under the headline. A story beats an ingredient list. */
+function dek(e) {
+  if (e.type === "journal") return clip(plain(e.t_note || e.instructions.filter(x => !/^guests?:/i.test(x)).slice(0, 2).join(" · ") || e.notes[0] || ""), 120);
+  const s = storyOf(e);
+  if (s) return clip(plain(s), 120);
+  if (e.ingredients.length) return clip(e.ingredients.filter(x => !isHeader(x)).slice(0, 4).map(plain).join(", "), 110);
+  return clip(plain(e.instructions[0] || e.notes[0] || ""), 110);
+}
+
 function cardHTML(e, opts = {}) {
   const ppl = (e.people_mentioned || []).join(", ");
   const sn = snippet(e);
-  const chips = [];
-  if (e.type !== "recipe") chips.push(`<span class="chip">${TYPE_LABEL[e.type]}</span>`);
-  if (e.type === "recipe") chips.push(`<span class="chip">${esc(e.cat)}</span>`);
-  if (e.source_type === "clipping") chips.push(`<span class="chip clip">Clipping</span>`);
-  if (e.flags.length) chips.push(`<span class="chip flag" title="${esc(e.flags.map(f => f.t).join(" "))}">Review</span>`);
-  const title = e.type === "journal" && opts.timeline ? "" : `<span class="t">${fmt(e.t_main)}</span>`;
   if (opts.timeline) {
     const menu = e.instructions.filter(x => !/^guests?:/i.test(x)).slice(0, 2).join(" · ") || e.notes.slice(0, 1).join("");
     return `<button class="card journal" data-id="${e.id}">
-      <span class="date">${esc(dateLabel(e))}</span><span class="pg">${esc(pageText(e))}</span>
-      <span class="occ">${fmt(e.t_note || e.t_main)}</span>
-      ${menu ? `<span class="menu">${fmt(menu.length > 160 ? menu.slice(0, 160) + "…" : menu)}</span>` : ""}
+      <span class="kicker">${esc(dateLabel(e))} · ${esc(pageText(e))}</span>
+      <span class="hed">${fmt(e.t_note || e.t_main)}</span>
+      ${menu ? `<span class="dek">${fmt(clip(menu, 160))}</span>` : ""}
       ${sn ? `<span class="snip">${fmt(sn)}</span>` : ""}
-      <span class="meta">${ppl ? `<span class="people">${esc(ppl)}</span>` : ""}${chips.slice(1).join("")}</span>
+      ${ppl ? `<span class="people">${esc(ppl)}</span>` : ""}
     </button>`;
   }
-  const sub = e.type === "journal" ? e.t_note : e.t_sub;
-  return `<button class="card ${e.type}" data-id="${e.id}">
-    ${title}<span class="pg">${esc(e.page != null ? "p. " + e.page : "")}</span>
-    ${sub ? `<span class="s">${fmt(sub)}</span>` : ""}
+  const d = sn ? "" : dek(e);
+  const badges = [];
+  if (isFav(e)) badges.push(`<span class="badge fav">Sudie’s favorite</span>`);
+  if (storyOf(e)) badges.push(`<span class="badge story">Story</span>`);
+  if (e.flags.length && state.view === "review") badges.push(`<span class="badge flag">Review</span>`);
+  const size = opts.size ? " " + opts.size : "";
+  return `<button class="card ${e.type}${size}" data-id="${e.id}">
+    <span class="kicker">${kicker(e)}</span>
+    <span class="hed">${fmt(e.type === "journal" ? (e.t_note || e.t_main) : e.t_main)}</span>
+    ${d ? `<span class="dek">${fmt(d)}</span>` : ""}
     ${sn ? `<span class="snip">${fmt(sn)}</span>` : ""}
-    <span class="meta">${chips.join("")}${ppl ? `<span class="people">${esc(ppl)}</span>` : ""}</span>
+    ${badges.length || ppl ? `<span class="meta">${badges.join("")}${ppl ? `<span class="people">${esc(ppl)}</span>` : ""}</span>` : ""}
   </button>`;
 }
 
 /* ---------- views ---------- */
+const isBrowsing = () => !(state.q || state.cat || state.type || state.src || state.person || state.flag);
+
+/* Front page: shelves of type-only cards, like a magazine's recipe hub. */
+function shelf(title, rows, opts = {}) {
+  if (!rows.length) return "";
+  const id = "shelf-" + title.toLowerCase().replace(/[^a-z]+/g, "-");
+  const more = opts.cat ? `<button class="see-all" data-cat="${esc(opts.cat)}">See all ${opts.total}<span aria-hidden="true"> →</span></button>` : "";
+  return `<section class="shelf${opts.tone ? " " + opts.tone : ""}" aria-labelledby="${id}">
+    <div class="shelf-head">
+      <h2 id="${id}">${esc(title)}</h2>
+      <div class="shelf-nav">${more}
+        <button class="arrow" data-scroll="-1" aria-label="Scroll ${esc(title)} back">←</button>
+        <button class="arrow" data-scroll="1" aria-label="Scroll ${esc(title)} forward">→</button>
+      </div>
+    </div>
+    <div class="rail">${rows.map(e => cardHTML(e)).join("")}</div>
+  </section>`;
+}
+
+function renderHome() {
+  const recipes = DATA.filter(e => e.type === "recipe");
+  $("#count").textContent = "";
+  const stories = recipes.filter(e => storyOf(e));
+  const favs = recipes.filter(isFav);
+  /* The lead: the first recipe that comes with a story. */
+  const lead = stories[0];
+  const sides = stories.slice(1, 5);
+  let html = "";
+  if (lead) {
+    html += `<section class="lead" aria-label="Featured">
+      <button class="lead-card" data-id="${lead.id}">
+        <span class="kicker">Sudie’s stories · ${esc(lead.cat)}</span>
+        <span class="hed">${fmt(lead.t_main)}</span>
+        <span class="dek">${fmt(clip(plain(storyOf(lead)), 220))}</span>
+        <span class="go">Read the recipe →</span>
+      </button>
+      <div class="lead-side">${sides.map(e => `<button class="side-card" data-id="${e.id}"><span class="kicker">${esc(e.cat)}</span><span class="hed">${fmt(e.t_main)}</span></button>`).join("")}</div>
+    </section>`;
+  }
+  if (favs.length) html += shelf("Five-Star Favorites", favs, { tone: "gold" });
+  html += shelf("With a Story", stories.slice(5).concat(stories.slice(0, 5)), { tone: "grass" });
+  for (const cat of CAT_ORDER) {
+    const rows = recipes.filter(e => e.cat === cat);
+    if (rows.length) html += shelf(cat, rows.slice(0, 14), { cat, total: rows.length });
+  }
+  const jr = DATA.filter(e => e.type === "journal" && e.date && e.date.y).sort((a, b) => sortKey(a) - sortKey(b));
+  if (jr.length) {
+    html += `<section class="band" aria-labelledby="band-j">
+      <p class="kicker">Journal &amp; menus · ${jr[0].date.y}–${jr[jr.length - 1].date.y}</p>
+      <h2 id="band-j">Who came to supper</h2>
+      <div class="band-grid">${jr.filter((_, i) => i % Math.ceil(jr.length / 3) === 0).slice(0, 3).map(e => cardHTML(e, { timeline: true })).join("")}</div>
+      <a class="band-link" href="#journal">Read the whole journal →</a>
+    </section>`;
+  }
+  return html;
+}
+
 function renderBook() {
+  if (isBrowsing()) return renderHome();
   const rows = DATA.filter(e => matches(e));
   $("#count").textContent = `${rows.length} of ${DATA.length} entries`;
-  if (!rows.length) return `<p class="empty">Nothing in the book matches that. Try fewer words or clear the filters.</p>`;
-  let html = "", last = null;
-  for (const e of rows.slice(0, state.shown)) {
-    const key = e.page != null ? "p" + e.page : e.page_label;
-    if (key !== last) {
-      const lbl = e.page != null ? e.page_label.replace(/^\d+\s*/, "").replace(/^\((.*)\)$/, "$1") : "";
-      html += `<div class="pagemark"><b>${e.page != null ? "PAGE " + e.page : esc(e.page_label.toUpperCase())}</b>${lbl ? `<span>${fmt(lbl)}</span>` : ""}</div>`;
-      last = key;
-    }
-    html += cardHTML(e);
-  }
-  if (rows.length > state.shown) html += `<button class="more" id="more">Show the next ${Math.min(120, rows.length - state.shown)} of ${rows.length - state.shown} remaining</button>`;
-  return `<div class="list">${html}</div>`;
+  if (!rows.length) return `<p class="empty">Damned if I know. Nothing in the book matches that. Try fewer words or clear the filters.</p>`;
+  let html = rows.slice(0, state.shown).map(e => cardHTML(e)).join("");
+  const more = rows.length > state.shown ? `<button class="more" id="more">Show ${Math.min(120, rows.length - state.shown)} more</button>` : "";
+  const head = state.cat && !state.q ? `<h2 class="results-hed">${esc(state.cat)}</h2>` : "";
+  return `${head}<div class="grid">${html}</div>${more}`;
 }
 
 function sortKey(e) { const d = e.date || {}; return d.y ? d.y * 10000 + (d.m || 0) * 100 + (d.d || 0) : 99999999; }
@@ -182,7 +257,7 @@ function renderJournal() {
 function renderReview() {
   const rows = DATA.filter(e => matches(e) && e.flags.length);
   $("#count").textContent = `${rows.length} entries with something to check`;
-  let html = `<p class="rev-intro">Things that looked wrong while building this page. Nothing in the original data was changed; the page only corrects how a few entries are shown. Open a group to see each entry.</p>`;
+  let html = `<p class="rev-intro">The page only corrects how a few entries are shown. Open a group to see each entry.</p>`;
   for (const [k, [name, desc]] of Object.entries(FLAG_INFO)) {
     const items = [];
     for (const e of rows) for (const f of e.flags) if (f.k === k) items.push([e, f]);
@@ -192,14 +267,30 @@ function renderReview() {
   return html;
 }
 
+const MAST = {
+  book: ["Recipes", "From the handwritten cookbook & journal of Sudie Lea O’Connor, begun May 5, 1962. Gumbo, pound cake, wild duck and everything else she couldn’t stop writing down."],
+  journal: ["The Journal", "Fifty years of suppers: who came, what was served, and what Sudie thought of it."],
+  review: ["Transcription Review", "Things that looked wrong while building this site. Nothing in the original data was changed."]
+};
+function renderPills() {
+  const v = state.view;
+  $("#pills").hidden = v === "journal";
+  const cats = [...catCounts].filter(([k]) => !/Journal|Page notes/.test(k)).sort((a, b) => CAT_ORDER.indexOf(a[0]) - CAT_ORDER.indexOf(b[0]));
+  $("#pills").innerHTML = [["", "All"], ...cats.map(([k]) => [k, k])]
+    .map(([k, t]) => `<button type="button" class="pill" data-pill="${esc(k)}" aria-pressed="${state.cat === k}">${esc(t)}</button>`).join("");
+}
 function render() {
   terms = fold(state.q).split(/\s+/).filter(Boolean);
   const v = state.view;
   document.querySelectorAll(".tabs button").forEach(b => b.setAttribute("aria-selected", String(b.dataset.view === v)));
-  $("#f-cat").parentElement.hidden = v === "journal";
+  document.body.dataset.view = v;
+  document.body.classList.toggle("browsing", v === "book" && isBrowsing());
+  $("#mast-title").textContent = MAST[v][0];
+  $("#mast-dek").textContent = MAST[v][1];
   $("#f-type").parentElement.hidden = v === "journal";
+  renderPills();
   $("#view").innerHTML = v === "journal" ? renderJournal() : v === "review" ? renderReview() : renderBook();
-  $("#clear").hidden = !(state.q || state.cat || state.type || state.src || state.person || state.flag);
+  $("#clear").hidden = isBrowsing();
 }
 
 /* ---------- entry detail ---------- */
@@ -270,10 +361,11 @@ function openEntry(id, push = true) {
       <button id="close" aria-label="Close">Close</button></div>
     <div class="ebody">
       <header>
+        <p class="kicker">${kicker(e)}</p>
         <h2 id="e-title">${e.type === "journal" && dateLabel(e) !== "Undated" ? heading : fmt(heading)}</h2>
         ${sub ? `<p class="sub">${fmt(sub)}</p>` : ""}
         ${hnote ? `<p class="hnote">${fmt(hnote)}</p>` : ""}
-        <div class="tags"><span class="chip">${esc(TYPE_LABEL[e.type])}</span>${e.type === "recipe" ? `<span class="chip">${esc(e.cat)}${e.cat !== e.category ? " · corrected" : ""}</span>` : ""}<span class="chip${e.source_type === "clipping" ? " clip" : ""}">${e.source_type === "clipping" ? "Clipping" : "Handwritten"}</span>${ppl ? `<span class="people">${esc(ppl)}</span>` : ""}</div>
+        <div class="tags">${isFav(e) ? `<span class="badge fav">Sudie’s favorite</span>` : ""}<span class="chip">${esc(TYPE_LABEL[e.type])}</span>${e.type === "recipe" ? `<span class="chip">${esc(e.cat)}${e.cat !== e.category ? " · corrected" : ""}</span>` : ""}<span class="chip">${e.source_type === "clipping" ? "Clipping" : "Handwritten"}</span>${ppl ? `<span class="people">With ${esc(ppl)}</span>` : ""}</div>
       </header>
       ${body}
       <section class="source">
@@ -327,7 +419,20 @@ document.querySelector(".tabs").addEventListener("click", ev => {
   const b = ev.target.closest("button[data-view]"); if (!b) return;
   state.view = b.dataset.view; state.shown = 120; render(); setHash(state.view);
 });
+function setCat(c) { state.cat = c; $("#f-cat").value = c; state.shown = 120; render(); }
+$("#pills").addEventListener("click", ev => { const p = ev.target.closest("[data-pill]"); if (p) setCat(state.cat === p.dataset.pill ? "" : p.dataset.pill); });
+$("#search-jump").addEventListener("click", () => { $("#q").scrollIntoView({ block: "center" }); $("#q").focus({ preventScroll: true }); });
+document.querySelector("[data-home]").addEventListener("click", ev => {
+  ev.preventDefault();
+  Object.assign(state, { view: "book", q: "", cat: "", type: "", src: "", person: "", flag: false, shown: 120 });
+  $("#q").value = ""; ["f-cat", "f-type", "f-src", "f-person"].forEach(i => $("#" + i).value = ""); $("#f-flag").checked = false;
+  render(); setHash("book"); scrollTo(0, 0);
+});
 $("#view").addEventListener("click", ev => {
+  const s = ev.target.closest("[data-scroll]");
+  if (s) { const rail = s.closest(".shelf").querySelector(".rail"); rail.scrollBy({ left: +s.dataset.scroll * rail.clientWidth * 0.9, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); return; }
+  const sa = ev.target.closest("[data-cat]");
+  if (sa) { setCat(sa.dataset.cat); $("#controls").scrollIntoView({ block: "start" }); return; }
   const j = ev.target.closest("[data-jump]");
   if (j) { ev.preventDefault(); const t = document.getElementById(j.dataset.jump); if (t) t.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); return; }
   if (ev.target.id === "more") { state.shown += 120; render(); return; }
@@ -353,7 +458,7 @@ const $$ = (s) => [...document.querySelectorAll(s)];
 window.addEventListener("hashchange", route);
 
 /* ---------- start ---------- */
-$("#tally").textContent = `${typeCounts.get("recipe")} recipes · ${typeCounts.get("journal")} journal & menu entries · ${typeCounts.get("note")} page notes · ${DATA.filter(e => e.source_type === "clipping").length} pasted clippings`;
+$("#tally").textContent = `${typeCounts.get("recipe")} recipes · ${typeCounts.get("journal")} journal entries · Since 1962`;
 $("#n-book").textContent = DATA.length;
 $("#n-journal").textContent = typeCounts.get("journal");
 $("#n-review").textContent = DATA.filter(e => e.flags.length).length;
